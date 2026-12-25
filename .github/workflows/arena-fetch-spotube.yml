@@ -1,0 +1,84 @@
+name: Arena - Fetch Spotube binaries and X/VNC packages
+
+# One-shot helper (manual dispatch only):
+#  1. Downloads the official upstream Spotube Linux/Android binaries.
+#  2. Splits files >40MB so they fit GitHub's 100MB-per-file git limit.
+#  3. Downloads Debian 12 (bookworm) xvfb/x11vnc .deb packages via a
+#     debian:12 docker container, matching the Arena sandbox's OS exactly.
+#  4. Commits everything into binaries/ on the branch it was dispatched from,
+#     so the sandbox can fetch it all over plain git (github.com).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream Spotube release tag
+        required: true
+        default: v6.2.0
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download upstream Spotube release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p binaries
+          cd binaries
+          gh release download "${{ inputs.tag }}" --repo team-spotube/spotube \
+            --pattern "Spotube-linux-x86_64.AppImage" \
+            --pattern "spotube-linux-*-x86_64.tar.xz" \
+            --pattern "Spotube-linux-x86_64.deb" \
+            --pattern "Spotube-android-all-arch.apk"
+          ls -lh
+
+      - name: Split large files under GitHub's 100MB git limit
+        run: |
+          cd binaries
+          for f in *.AppImage *.apk; do
+            [ -f "$f" ] || continue
+            split -b 40m -d -a 2 "$f" "$f.part"
+            rm "$f"
+          done
+          ls -lh
+
+      - name: Commit binaries to this branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f binaries
+          git commit -m "Add upstream Spotube ${{ inputs.tag }} binaries (split for git size limits)"
+          git push
+
+      - name: Download Debian 12 xvfb / x11vnc packages
+        run: |
+          mkdir -p binaries/debs
+          docker run --rm -v "$PWD/binaries/debs:/debs" debian:12 bash -euc '
+            apt-get update -qq
+            cd /debs
+            apt-get download \
+              xvfb xserver-common x11-xkb-utils x11-apps x11vnc dbus \
+              libxfont2 libfontenc1 libvncserver1 libxkbfile1 \
+              libxfixes3 libxinerama1 libxrandr2 libxss1 \
+              libssl3 libgcrypt20 libgpg-error0 \
+              libx11-6 libxext6 libxi6 libxtst6 libice6 libsm6 \
+              libxshmfence1 libbsd0 libmd0 libpixman-1-0 \
+              libxau1 libxdmcp6 libxcb1 libdrm2 libunwind8 \
+              liblz4-1 libsystemd0 libdbus-1-3 libcap2
+            ls -lh
+          '
+
+      - name: Commit Debian packages to this branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f binaries/debs
+          git commit -m "Add Debian 12 xvfb + x11vnc packages for sandbox GUI"
+          git push
